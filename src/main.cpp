@@ -1,0 +1,120 @@
+#include "../include/graph_builder.hpp"
+#include <iostream>
+#include <cassert>
+#include <fstream>
+#include <sstream>
+
+// Writes a minimal synthetic CAIDA-format file and returns its path.
+static std::string writeSyntheticCAIDA(const std::string& path) {
+    std::ofstream f(path);
+    // Comments must be skipped
+    f << "# Generated synthetic CAIDA test file\n";
+    // ASN 1 (provider) -> ASN 2 (customer): rel = 1
+    f << "1|2|1|bgp\n";
+    // ASN 3 (customer) -> ASN 1 (provider): rel = -1
+    f << "3|1|-1|bgp\n";
+    // ASN 2 <-> ASN 4 peers: rel = 0
+    f << "2|4|0|bgp\n";
+    // ASN 5 isolated provider chain: 5 -> 6 -> 7 (no cycle)
+    f << "5|6|1|bgp\n";
+    f << "6|7|1|bgp\n";
+    return path;
+}
+
+static std::string writeCyclicCAIDA(const std::string& path) {
+    std::ofstream f(path);
+    f << "# Cyclic test: 10 -> 11 -> 12 -> 10 (provider chain)\n";
+    f << "10|11|1|bgp\n";  // 10 is provider of 11
+    f << "11|12|1|bgp\n";  // 11 is provider of 12
+    f << "12|10|1|bgp\n";  // 12 is provider of 10  <-- closes cycle
+    return path;
+}
+
+static void test_node_count() {
+    ASGraph g;
+    g.getOrAddIndex(100);
+    g.getOrAddIndex(200);
+    g.getOrAddIndex(100); // duplicate
+    assert(g.size() == 2);
+    assert(g.indexToAsn[0] == 100);
+    assert(g.indexToAsn[1] == 200);
+    assert(g.asnToIndex.at(200) == 1);
+    std::cout << "PASS test_node_count\n";
+}
+
+static void test_parse_relationships() {
+    ASGraph g = buildGraph(writeSyntheticCAIDA("/tmp/bgp_test_basic.txt"));
+
+    // Nodes: 1,2,3,4,5,6,7  -> 7 unique ASNs
+    assert(g.size() == 7);
+
+    int idx1 = g.asnToIndex.at(1);
+    int idx2 = g.asnToIndex.at(2);
+    int idx3 = g.asnToIndex.at(3);
+    int idx4 = g.asnToIndex.at(4);
+
+    // ASN 1 is provider of ASN 2 (rel=1) and ASN 3 (rel=-1 from 3's side)
+    auto contains = [](const std::vector<int>& v, int x) {
+        for (int e : v) if (e == x) return true;
+        return false;
+    };
+
+    // ASN 2 and ASN 3 should have ASN 1 as a provider
+    assert(contains(g.providers[idx2], idx1));
+    assert(contains(g.providers[idx3], idx1));
+
+    // ASN 1 should have ASN 2 and ASN 3 as customers
+    assert(contains(g.customers[idx1], idx2));
+    assert(contains(g.customers[idx1], idx3));
+
+    // ASN 2 and ASN 4 are peers
+    assert(contains(g.peers[idx2], idx4));
+    assert(contains(g.peers[idx4], idx2));
+
+    std::cout << "PASS test_parse_relationships\n";
+}
+
+static void test_no_cycle_acyclic() {
+    ASGraph g = buildGraph("/tmp/bgp_test_basic.txt");
+    assert(!detectProviderCustomerCycle(g));
+    std::cout << "PASS test_no_cycle_acyclic\n";
+}
+
+static void test_cycle_detected() {
+    ASGraph g = buildGraph(writeCyclicCAIDA("/tmp/bgp_test_cyclic.txt"));
+    assert(detectProviderCustomerCycle(g));
+    std::cout << "PASS test_cycle_detected\n";
+}
+
+static void test_comment_and_blank_skipped() {
+    std::ofstream f("/tmp/bgp_test_comments.txt");
+    f << "# full comment line\n";
+    f << "\n";
+    f << "20|21|0|bgp\n";
+    f.close();
+
+    ASGraph g = buildGraph("/tmp/bgp_test_comments.txt");
+    assert(g.size() == 2);
+    std::cout << "PASS test_comment_and_blank_skipped\n";
+}
+
+static void test_reverse_mapping() {
+    ASGraph g = buildGraph("/tmp/bgp_test_basic.txt");
+    for (int i = 0; i < g.size(); ++i) {
+        int asn = g.indexToAsn[i];
+        assert(g.asnToIndex.at(asn) == i);
+    }
+    std::cout << "PASS test_reverse_mapping\n";
+}
+
+int main() {
+    std::cout << "=== BGP Graph Builder Tests ===\n";
+    test_node_count();
+    test_parse_relationships();
+    test_no_cycle_acyclic();
+    test_cycle_detected();
+    test_comment_and_blank_skipped();
+    test_reverse_mapping();
+    std::cout << "=== All tests passed ===\n";
+    return 0;
+}
