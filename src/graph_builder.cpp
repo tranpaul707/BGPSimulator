@@ -1,57 +1,32 @@
-#include "../include/graph_builder.hpp"
+#include "graph_builder.hpp"
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
 #include <cstring>
-
+#include <cstdint>
 ASGraph buildGraph(const std::string& filepath) {
     std::ifstream file(filepath);
-    if (!file.is_open())
+    if (!file)
         throw std::runtime_error("Cannot open CAIDA file: " + filepath);
 
     ASGraph g;
-    g.asnToIndex.reserve(150000);
-    g.indexToAsn.reserve(150000);
+    g.asn_to_index.reserve(150000);
+    g.index_to_asn.reserve(150000);
 
-    char line[256];
-    while (file.getline(line, sizeof(line))) {
+    std::string line;
+    while (std::getline(file, line) {
         if (line[0] == '#' || line[0] == '\0')
             continue;
+	std::string ASNode1, ASNode2, Rel, Type;
+	std::stringstream iss(line);
 
-        // Parse: A|B|rel|bgp
-        char* ptr = line;
-        char* end;
+	std::getline(line, ASNode1, "|");
+	std::getline(line, ASNode2, "|");
+	std::getline(line, Rel, "|");
+	std::getline(line, Type, "\0");
 
-        int asnA = static_cast<int>(strtol(ptr, &end, 10));
-        if (end == ptr || *end != '|') continue;
-        ptr = end + 1;
 
-        int asnB = static_cast<int>(strtol(ptr, &end, 10));
-        if (end == ptr || *end != '|') continue;
-        ptr = end + 1;
 
-        int rel = static_cast<int>(strtol(ptr, &end, 10));
-        if (end == ptr) continue;
-
-        int idxA = g.getOrAddIndex(asnA);
-        int idxB = g.getOrAddIndex(asnB);
-
-        if (rel == 0) {
-            // peer <-> peer
-            g.peers[idxA].push_back(idxB);
-            g.peers[idxB].push_back(idxA);
-        } else if (rel == -1) {
-            // A is customer, B is provider
-            g.providers[idxA].push_back(idxB);
-            g.customers[idxB].push_back(idxA);
-        } else if (rel == 1) {
-            // A is provider, B is customer
-            g.customers[idxA].push_back(idxB);
-            g.providers[idxB].push_back(idxA);
-        }
-    }
-
-    return g;
 }
 
 // DFS-based cycle detection on the provider/customer directed graph.

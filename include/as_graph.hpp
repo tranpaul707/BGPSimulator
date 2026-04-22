@@ -4,23 +4,20 @@
 #include <string>
 
 struct ASGraph {
-    std::vector<std::vector<int>> providers;
-    std::vector<std::vector<int>> customers;
-    std::vector<std::vector<int>> peers;
+private:
+    std::vector<std::vector<int>> providers_; /* the providers for given it customer */
+    std::vector<std::vector<int>> customers_; /* the customers given ith provider */
+    std::vector<std::vector<int>> peers_; /* Nodes that share edges but aren't providers or customers */
+    unordered_map<int,int> asn_to_index_; /* Returns index from ASNode */
+    vector<int> index_to_asn_; /* Return ASNode from index */
 
-    std::unordered_map<int, int> asnToIndex;
-    std::vector<int> indexToAsn;
+public:
+    /* Constructor */
+    ASGraph() = default;
+    /* Destructor not needed, vector handles its own dynamic memory */
 
-    int size() const { return static_cast<int>(indexToAsn.size()); }
-
-    int getOrAddIndex(int asn) {
-        auto [it, inserted] = asnToIndex.emplace(asn, static_cast<int>(indexToAsn.size()));
-        if (inserted) {
-            indexToAsn.push_back(asn);
-            providers.emplace_back();
-            customers.emplace_back();
-            peers.emplace_back();
-        }
-        return it->second;
-    }
+    /* Public Methods for Vector Usage */
+    int add_asn(int asn);
+    void add_edge(int u, int v, int rel);
+    void reserve(size_t n);
 };

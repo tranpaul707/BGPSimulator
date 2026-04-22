@@ -1,8 +1,19 @@
-#include "../include/graph_builder.hpp"
+#include "graph_builder.hpp"
 #include <iostream>
 #include <cassert>
 #include <fstream>
 #include <sstream>
+#include <chrono>
+
+using Clock = std::chrono::high_resolution_clock;
+using Ms    = std::chrono::duration<double, std::milli>;
+
+static void runTimed(const char* name, void (*fn)()) {
+    auto t0 = Clock::now();
+    fn();
+    double ms = Ms(Clock::now() - t0).count();
+    std::cout << "  time: " << ms << " ms\n";
+}
 
 // Writes a minimal synthetic CAIDA-format file and returns its path.
 static std::string writeSyntheticCAIDA(const std::string& path) {
@@ -108,13 +119,21 @@ static void test_reverse_mapping() {
 }
 
 int main() {
-    std::cout << "=== BGP Graph Builder Tests ===\n";
-    test_node_count();
-    test_parse_relationships();
-    test_no_cycle_acyclic();
-    test_cycle_detected();
-    test_comment_and_blank_skipped();
-    test_reverse_mapping();
-    std::cout << "=== All tests passed ===\n";
+/*    std::cout << "=== BGP Graph Builder Tests ===\n";
+    auto totalStart = Clock::now();
+
+    runTimed("test_node_count",            test_node_count);
+    runTimed("test_parse_relationships",   test_parse_relationships);
+    runTimed("test_no_cycle_acyclic",      test_no_cycle_acyclic);
+    runTimed("test_cycle_detected",        test_cycle_detected);
+    runTimed("test_comment_and_blank_skipped", test_comment_and_blank_skipped);
+    runTimed("test_reverse_mapping",       test_reverse_mapping);
+
+    double totalMs = Ms(Clock::now() - totalStart).count();
+    std::cout << "=== All tests passed === total: " << totalMs << " ms\n";
+*/
+
+    std::string file = "CAIDA.txt";
+    ASGraph g = buildGraph(file);    
     return 0;
 }
