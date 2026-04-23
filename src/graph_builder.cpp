@@ -10,8 +10,7 @@ ASGraph buildGraph(const std::string& filepath) {
         throw std::runtime_error("Cannot open CAIDA file: " + filepath);
 
     ASGraph g;
-    g.asn_to_index.reserve(150000);
-    g.index_to_asn.reserve(150000);
+    g.reserve(150000);
 
     std::string line;
     while (std::getline(file, line) {
@@ -25,8 +24,11 @@ ASGraph buildGraph(const std::string& filepath) {
 	std::getline(line, Rel, "|");
 	std::getline(line, Type, "\0");
 
+	int idx1 = add_asn(ASNode1);
+	int idx2 = add_asn(ASNode2);
 
-
+	add_edge(idx1, idx2, Rel);
+	}
 }
 
 // DFS-based cycle detection on the provider/customer directed graph.
