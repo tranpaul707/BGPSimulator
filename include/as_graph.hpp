@@ -8,8 +8,6 @@ struct ASGraph {
 	    std::vector<std::vector<int>> providers_; /* the providers given ith customer */
 	    std::vector<std::vector<int>> customers_; /* the customers given ith provider */
 	    std::vector<std::vector<int>> peers_; /* Nodes that share edges but aren't providers or customers */
-	    unordered_map<int,int> asn_to_index_; /* Returns index from ASNode */
-	    vector<int> index_to_asn_; /* Return ASNode from index */
 
 	public:
 	    /* Constructor */
@@ -18,15 +16,15 @@ struct ASGraph {
 	
 	    /* Public Methods for Vector Usage */
 	    int add_asn(int asn){
-		    auto it = asn_to_index_.find(asn);
+		    auto it = asn_to_index.find(asn);
 	
-		    if (it != asn_to_index_.end()){
+		    if (it != asn_to_index.end()){
 			    return it->second;
 		    }
 	
 		    int idx = asn_to_index.size();
-		    asn_to_index_[asn] = idx;
-		    index_to_asn_.push_back(asn);
+		    asn_to_index[asn] = idx;
+		    index_to_asn.push_back(asn);
 	
 		    providers_.push_back({});
 		    customers_.push_back({});
@@ -58,4 +56,23 @@ struct ASGraph {
 		    customers_.reserve(n);
 		    peers_.reserve(n);
 	    }
+
+	    int size() const{
+		    return providers_.size();
+	    }
+
+	    std::vector<int> get_provider(int node) const{
+		    return providers_[node];
+	    }
+
+	    std::vector<int> get_customer(int node) const{
+		    return customers_[node];
+	    }
+
+	    std::vector<int> get_peer(int node) const{
+		    return peers_[node];
+	    }
+            std::unordered_map<int,int> asn_to_index; /* Returns index from ASNode */
+            std::vector<int> index_to_asn; /* Return ASNode from index */
+	    
 };

@@ -4,6 +4,7 @@
 #include <fstream>
 #include <sstream>
 #include <chrono>
+#include <string>
 
 using Clock = std::chrono::high_resolution_clock;
 using Ms    = std::chrono::duration<double, std::milli>;
@@ -43,13 +44,13 @@ static std::string writeCyclicCAIDA(const std::string& path) {
 
 static void test_node_count() {
     ASGraph g;
-    g.getOrAddIndex(100);
-    g.getOrAddIndex(200);
-    g.getOrAddIndex(100); // duplicate
+    g.add_asn(100);
+    g.add_asn(200);
+    g.add_asn(100); // duplicate
     assert(g.size() == 2);
-    assert(g.indexToAsn[0] == 100);
-    assert(g.indexToAsn[1] == 200);
-    assert(g.asnToIndex.at(200) == 1);
+    assert(g.index_to_asn[0] == 100);
+    assert(g.index_to_asn[1] == 200);
+    assert(g.asn_to_index.at(200) == 1);
     std::cout << "PASS test_node_count\n";
 }
 
@@ -59,10 +60,10 @@ static void test_parse_relationships() {
     // Nodes: 1,2,3,4,5,6,7  -> 7 unique ASNs
     assert(g.size() == 7);
 
-    int idx1 = g.asnToIndex.at(1);
-    int idx2 = g.asnToIndex.at(2);
-    int idx3 = g.asnToIndex.at(3);
-    int idx4 = g.asnToIndex.at(4);
+    int idx1 = g.asn_to_index.at(1);
+    int idx2 = g.asn_to_index.at(2);
+    int idx3 = g.asn_to_index.at(3);
+    int idx4 = g.asn_to_index.at(4);
 
     // ASN 1 is provider of ASN 2 (rel=1) and ASN 3 (rel=-1 from 3's side)
     auto contains = [](const std::vector<int>& v, int x) {
@@ -70,17 +71,26 @@ static void test_parse_relationships() {
         return false;
     };
 
+
+    const auto& c2 = g.get_provider(idx2);
+    const auto& c3 = g.get_provider(idx3);
+
     // ASN 2 and ASN 3 should have ASN 1 as a provider
-    assert(contains(g.providers[idx2], idx1));
-    assert(contains(g.providers[idx3], idx1));
+    assert(contains(c2, idx1));
+    assert(contains(c3, idx1));
+
+    const auto& p1 = g.get_customer(idx1);
 
     // ASN 1 should have ASN 2 and ASN 3 as customers
-    assert(contains(g.customers[idx1], idx2));
-    assert(contains(g.customers[idx1], idx3));
+    assert(contains(p1, idx2));
+    assert(contains(p1, idx3));
+
+    const auto& pe2 = g.get_peer(idx2);
+    const auto& pe4 = g.get_peer(idx4);
 
     // ASN 2 and ASN 4 are peers
-    assert(contains(g.peers[idx2], idx4));
-    assert(contains(g.peers[idx4], idx2));
+    assert(contains(pe2, idx4));
+    assert(contains(pe4, idx2));
 
     std::cout << "PASS test_parse_relationships\n";
 }
@@ -112,17 +122,17 @@ static void test_comment_and_blank_skipped() {
 static void test_reverse_mapping() {
     ASGraph g = buildGraph("/tmp/bgp_test_basic.txt");
     for (int i = 0; i < g.size(); ++i) {
-        int asn = g.indexToAsn[i];
-        assert(g.asnToIndex.at(asn) == i);
+        int asn = g.index_to_asn[i];
+        assert(g.asn_to_index.at(asn) == i);
     }
     std::cout << "PASS test_reverse_mapping\n";
 }
 
 int main() {
-/*    std::cout << "=== BGP Graph Builder Tests ===\n";
+    std::cout << "=== BGP Graph Builder Tests ===\n";
     auto totalStart = Clock::now();
 
-    runTimed("test_node_count",            test_node_count);
+/*    runTimed("test_node_count",            test_node_count);
     runTimed("test_parse_relationships",   test_parse_relationships);
     runTimed("test_no_cycle_acyclic",      test_no_cycle_acyclic);
     runTimed("test_cycle_detected",        test_cycle_detected);
@@ -133,7 +143,11 @@ int main() {
     std::cout << "=== All tests passed === total: " << totalMs << " ms\n";
 */
 
-    std::string file = "CAIDA.txt";
-    ASGraph g = buildGraph(file);    
+    double totalMs = Ms(Clock::now() - totalStart).count();
+    std::string filepath = "src/CAIDA.txt";
+    auto g = buildGraph(filepath); 
+    std::cout << "Graph built : Time taken -> " << totalMs << " ms\n";
+    std::cout << "AS nodes: " << g.size() << "\n";
+
     return 0;
 }

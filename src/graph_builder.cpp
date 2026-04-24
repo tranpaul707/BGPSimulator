@@ -1,4 +1,5 @@
 #include "graph_builder.hpp"
+#include <iostream>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -11,24 +12,27 @@ ASGraph buildGraph(const std::string& filepath) {
 
     ASGraph g;
     g.reserve(150000);
-
+    int line_count = 0;
     std::string line;
-    while (std::getline(file, line) {
-        if (line[0] == '#' || line[0] == '\0')
+    while (std::getline(file, line)) {
+        if (line[0] == '#' || line[0] == '\0'){
             continue;
+	}
 	std::string ASNode1, ASNode2, Rel, Type;
 	std::stringstream iss(line);
 
-	std::getline(line, ASNode1, "|");
-	std::getline(line, ASNode2, "|");
-	std::getline(line, Rel, "|");
-	std::getline(line, Type, "\0");
+	std::getline(iss, ASNode1, '|');
+	std::getline(iss, ASNode2, '|');
+	std::getline(iss, Rel, '|');
+	std::getline(iss, Type, '\0');
 
-	int idx1 = add_asn(ASNode1);
-	int idx2 = add_asn(ASNode2);
+	int idx1 = g.add_asn(std::stoi(ASNode1));
+	int idx2 = g.add_asn(std::stoi(ASNode2));
 
-	add_edge(idx1, idx2, Rel);
-	}
+	g.add_edge(idx1, idx2, std::stoi(Rel));
+    }
+
+    return g;
 }
 
 // DFS-based cycle detection on the provider/customer directed graph.
@@ -52,7 +56,7 @@ bool detectProviderCustomerCycle(const ASGraph& g) {
 
         while (!callStack.empty()) {
             auto& [node, idx] = callStack.back();
-            const auto& provs = g.providers[node];
+            const auto& provs = g.get_provider(node);
 
             if (idx < static_cast<int>(provs.size())) {
                 int next = provs[idx++];
