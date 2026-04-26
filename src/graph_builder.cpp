@@ -1,10 +1,7 @@
 #include "graph_builder.hpp"
-#include <iostream>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
-#include <cstring>
-#include <cstdint>
 ASGraph buildGraph(const std::string& filepath) {
     std::ifstream file(filepath);
     if (!file)
@@ -12,43 +9,53 @@ ASGraph buildGraph(const std::string& filepath) {
 
     ASGraph g;
     g.reserve(150000);
-    int line_count = 0;
     std::string line;
+    bool firstLine = true;
     while (std::getline(file, line)) {
-        if (line[0] == '#' || line[0] == '\0'){
+        if (firstLine) {
+            // Strip UTF-8 BOM if present
+            if (line.size() >= 3 &&
+                (unsigned char)line[0] == 0xEF &&
+                (unsigned char)line[1] == 0xBB &&
+                (unsigned char)line[2] == 0xBF)
+                line.erase(0, 3);
+            firstLine = false;
+        }
+
+        if (line.empty() || line[0] == '#')
             continue;
-	}
-	std::string ASNode1, ASNode2, Rel, Type;
-	std::stringstream iss(line);
 
-	std::getline(iss, ASNode1, '|');
-	std::getline(iss, ASNode2, '|');
-	std::getline(iss, Rel, '|');
-	std::getline(iss, Type, '\0');
+        std::string ASNode1, ASNode2, Rel, Type;
+        std::stringstream iss(line);
 
-	int idx1 = g.add_asn(std::stoi(ASNode1));
-	int idx2 = g.add_asn(std::stoi(ASNode2));
+        std::getline(iss, ASNode1, '|');
+        std::getline(iss, ASNode2, '|');
+        std::getline(iss, Rel, '|');
+        std::getline(iss, Type, '\0');
 
-	g.add_edge(idx1, idx2, std::stoi(Rel));
+        try {
+            int idx1 = g.add_asn(std::stoi(ASNode1));
+            int idx2 = g.add_asn(std::stoi(ASNode2));
+            g.add_edge(idx1, idx2, std::stoi(Rel));
+        } catch (const std::exception&) {
+            continue;
+        }
     }
 
     return g;
 }
 
 // DFS-based cycle detection on the provider/customer directed graph.
-// Edge direction: customer -> provider (following the "customers" lists as out-edges).
+// Edge direction: node -> providers (traversing upward through the hierarchy).
 bool detectProviderCustomerCycle(const ASGraph& g) {
     int n = g.size();
     // 0 = unvisited, 1 = in-stack, 2 = done
     std::vector<uint8_t> state(n, 0);
-    std::vector<int> stack;
-    stack.reserve(512);
 
     for (int start = 0; start < n; ++start) {
         if (state[start] != 0) continue;
 
         // Iterative DFS with explicit call stack: (node, edge_index)
-        stack.push_back(start);
         std::vector<std::pair<int,int>> callStack;
         callStack.reserve(256);
         callStack.emplace_back(start, 0);

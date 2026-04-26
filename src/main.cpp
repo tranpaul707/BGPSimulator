@@ -119,6 +119,166 @@ static void test_comment_and_blank_skipped() {
     std::cout << "PASS test_comment_and_blank_skipped\n";
 }
 
+static void test_seed_rib_contains_prefix() {
+    ASGraph g;
+    int idx = g.add_asn(42);
+    g.ASN_to_policy(idx);
+
+    BGP* bgp = g.get_bgp(42);
+    assert(bgp != nullptr);
+    bgp->seed("10.0.0.0/8", 42);
+
+    const Announcement* entry = bgp->get_rib_entry("10.0.0.0/8");
+    assert(entry != nullptr);
+    assert(entry->prefix == "10.0.0.0/8");
+    assert(entry->from_relationship == Relationship::ORIGIN);
+    assert(entry->rov_invalid == false);
+    std::cout << "PASS test_seed_rib_contains_prefix\n";
+}
+
+static void test_seed_as_path_correct() {
+    ASGraph g;
+    int idx = g.add_asn(99);
+    g.ASN_to_policy(idx);
+
+    BGP* bgp = g.get_bgp(99);
+    assert(bgp != nullptr);
+    bgp->seed("192.168.0.0/24", 99);
+
+    const Announcement* entry = bgp->get_rib_entry("192.168.0.0/24");
+    assert(entry != nullptr);
+    assert(entry->AS_path.size() == 1 && entry->AS_path[0] == 99); /* AS-path starts as [origin_asn] */
+    assert(entry->next_hop == 99);                                  /* next_hop is the origin ASN */
+    std::cout << "PASS test_seed_as_path_correct\n";
+}
+
+static void test_rank_simple_dag() {
+    // A(0) is provider of B(1), B(1) is provider of C(2)
+    // C has no customers -> rank 0, B -> rank 1, A -> rank 2
+    ASGraph g;
+    int a = g.add_asn(1);
+    int b = g.add_asn(2);
+    int c = g.add_asn(3);
+    g.add_edge(a, b, 1); // a is provider of b
+    g.add_edge(b, c, 1); // b is provider of c
+
+    auto ranks = g.compute_rank();
+    assert(ranks.size() == 3);
+
+    auto contains = [](const std::vector<int>& v, int x) {
+        for (int e : v) if (e == x) return true;
+        return false;
+    };
+
+    assert(contains(ranks[0], c)); // leaf
+    assert(contains(ranks[1], b));
+    assert(contains(ranks[2], a));
+    std::cout << "PASS test_rank_simple_dag\n";
+}
+
+static void test_rank_multi_level() {
+    // Diamond: A is provider of B and C; B and C are providers of D
+    // D -> rank 0, B and C -> rank 1, A -> rank 2
+    ASGraph g;
+    int a = g.add_asn(10);
+    int b = g.add_asn(20);
+    int c = g.add_asn(30);
+    int d = g.add_asn(40);
+    g.add_edge(a, b, 1);
+    g.add_edge(a, c, 1);
+    g.add_edge(b, d, 1);
+    g.add_edge(c, d, 1);
+
+    auto ranks = g.compute_rank();
+    assert(ranks.size() == 3);
+    assert(ranks[0].size() == 1 && ranks[0][0] == d);
+    assert(ranks[1].size() == 2);
+    assert(ranks[2].size() == 1 && ranks[2][0] == a);
+    std::cout << "PASS test_rank_multi_level\n";
+}
+
+static void test_conflict_relationship() {
+    // Same prefix arrives from a PROVIDER and a CUSTOMER — CUSTOMER must win
+    ASGraph g;
+    int idx = g.add_asn(10);
+    g.ASN_to_policy(idx);
+    BGP* bgp = g.get_bgp(10);
+
+    Announcement from_prov;
+    from_prov.prefix = "1.0.0.0/8";
+    from_prov.AS_path = {5};
+    from_prov.next_hop = 5;
+    bgp->enqueue("1.0.0.0/8", from_prov, Relationship::PROVIDER);
+
+    Announcement from_cust;
+    from_cust.prefix = "1.0.0.0/8";
+    from_cust.AS_path = {7};
+    from_cust.next_hop = 7;
+    bgp->enqueue("1.0.0.0/8", from_cust, Relationship::CUSTOMER);
+
+    bgp->process_queue(10);
+
+    const Announcement* entry = bgp->get_rib_entry("1.0.0.0/8");
+    assert(entry != nullptr);
+    assert(entry->from_relationship == Relationship::CUSTOMER); // customer beats provider
+    std::cout << "PASS test_conflict_relationship\n";
+}
+
+static void test_conflict_path_length() {
+    // Same relationship, shorter AS-path wins
+    ASGraph g;
+    int idx = g.add_asn(10);
+    g.ASN_to_policy(idx);
+    BGP* bgp = g.get_bgp(10);
+
+    Announcement long_path;
+    long_path.prefix = "2.0.0.0/8";
+    long_path.AS_path = {3, 4, 5}; // length 3 (becomes 4 after prepend)
+    long_path.next_hop = 3;
+    bgp->enqueue("2.0.0.0/8", long_path, Relationship::CUSTOMER);
+
+    Announcement short_path;
+    short_path.prefix = "2.0.0.0/8";
+    short_path.AS_path = {7}; // length 1 (becomes 2 after prepend)
+    short_path.next_hop = 7;
+    bgp->enqueue("2.0.0.0/8", short_path, Relationship::CUSTOMER);
+
+    bgp->process_queue(10);
+
+    const Announcement* entry = bgp->get_rib_entry("2.0.0.0/8");
+    assert(entry != nullptr);
+    assert(entry->next_hop == 7); // short path came from next_hop 7
+    assert(entry->AS_path.size() == 2); // {10, 7} after prepend
+    std::cout << "PASS test_conflict_path_length\n";
+}
+
+static void test_conflict_next_hop() {
+    // Same relationship and path length — lowest next_hop wins
+    ASGraph g;
+    int idx = g.add_asn(10);
+    g.ASN_to_policy(idx);
+    BGP* bgp = g.get_bgp(10);
+
+    Announcement ann_high;
+    ann_high.prefix = "3.0.0.0/8";
+    ann_high.AS_path = {99};
+    ann_high.next_hop = 99;
+    bgp->enqueue("3.0.0.0/8", ann_high, Relationship::PEER);
+
+    Announcement ann_low;
+    ann_low.prefix = "3.0.0.0/8";
+    ann_low.AS_path = {1};
+    ann_low.next_hop = 1;
+    bgp->enqueue("3.0.0.0/8", ann_low, Relationship::PEER);
+
+    bgp->process_queue(10);
+
+    const Announcement* entry = bgp->get_rib_entry("3.0.0.0/8");
+    assert(entry != nullptr);
+    assert(entry->next_hop == 1); // lower next_hop wins
+    std::cout << "PASS test_conflict_next_hop\n";
+}
+
 static void test_reverse_mapping() {
     ASGraph g = buildGraph("/tmp/bgp_test_basic.txt");
     for (int i = 0; i < g.size(); ++i) {
@@ -130,24 +290,42 @@ static void test_reverse_mapping() {
 
 int main() {
     std::cout << "=== BGP Graph Builder Tests ===\n";
-    auto totalStart = Clock::now();
-
-/*    runTimed("test_node_count",            test_node_count);
+    
+    runTimed("test_node_count",            test_node_count);
     runTimed("test_parse_relationships",   test_parse_relationships);
     runTimed("test_no_cycle_acyclic",      test_no_cycle_acyclic);
     runTimed("test_cycle_detected",        test_cycle_detected);
     runTimed("test_comment_and_blank_skipped", test_comment_and_blank_skipped);
+    runTimed("test_seed_rib_contains_prefix",  test_seed_rib_contains_prefix);
+    runTimed("test_seed_as_path_correct",      test_seed_as_path_correct);
+    runTimed("test_conflict_relationship", test_conflict_relationship);
+    runTimed("test_conflict_path_length",  test_conflict_path_length);
+    runTimed("test_conflict_next_hop",     test_conflict_next_hop);
     runTimed("test_reverse_mapping",       test_reverse_mapping);
+    runTimed("test_rank_simple_dag",       test_rank_simple_dag);
+    runTimed("test_rank_multi_level",      test_rank_multi_level);
 
-    double totalMs = Ms(Clock::now() - totalStart).count();
-    std::cout << "=== All tests passed === total: " << totalMs << " ms\n";
-*/
-
-    double totalMs = Ms(Clock::now() - totalStart).count();
+    std::cout << "=== All tests passed ===" << std::endl;
+    auto totalStart = Clock::now();
     std::string filepath = "src/CAIDA.txt";
-    auto g = buildGraph(filepath); 
-    std::cout << "Graph built : Time taken -> " << totalMs << " ms\n";
+    auto g = buildGraph(filepath);
+    double totalMs = Ms(Clock::now() - totalStart).count();
+    std::cout << "Total time to build : " << totalMs << " ms" << std::endl; 
     std::cout << "AS nodes: " << g.size() << "\n";
+    if (detectProviderCustomerCycle(g)){
+	    std::cout << "There are cycles in this graph" << std::endl;
+    }
+    else{
+	    std::cout << "There are no cycles in this graph" << std::endl;
+    }
+
+    int origin_asn = 1;
+    if (g.asn_to_index.count(origin_asn)) {
+        int origin_idx = g.asn_to_index.at(origin_asn);
+        g.ASN_to_policy(origin_idx);
+        if (BGP* bgp = g.get_bgp(origin_asn))
+            bgp->seed("1.2.0.0/16", origin_asn);
+    }
 
     return 0;
 }
