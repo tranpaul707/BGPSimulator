@@ -3,6 +3,8 @@
 #include <unordered_map>
 #include <string>
 #include <memory>
+#include <queue>
+#include <algorithm>
 
 enum class Relationship {
     ORIGIN,
@@ -49,26 +51,29 @@ class BGP : public Policy {
     std::unordered_map<std::string, Announcement> local_rib;           /* AS final routing table, best Announcement chosen */
     std::unordered_map<std::string, std::vector<Announcement>> received_queue; /* AS temp queue for all current announcements for given IP address */
 public:
-    void seed(const std::string& prefix, int origin_asn) { /* Seeds the local RIB with the origin announcement */
+    void seed(const std::string& prefix, int origin_asn, bool rov_invalid = false) { /* Seeds the local RIB with the origin announcement */
         Announcement a;
         a.prefix = prefix;
         a.AS_path = {origin_asn};
         a.next_hop = origin_asn;
         a.from_relationship = Relationship::ORIGIN;
-        a.rov_invalid = false;
+        a.rov_invalid = rov_invalid;
         local_rib[prefix] = std::move(a);
     }
 
-    void enqueue(const std::string& prefix, Announcement ann, Relationship from_rel) { /* Stores incoming announcement in received_queue with sender's relationship */
+    virtual void enqueue(const std::string& prefix, Announcement ann, Relationship from_rel, int next_hop_asn) { /* Stores incoming announcement in received_queue; sets relationship and next_hop in one copy */
         ann.from_relationship = from_rel;
+        ann.next_hop = next_hop_asn;
         received_queue[prefix].push_back(std::move(ann));
     }
 
     void process_queue(int my_asn) { /* Processes received_queue into local RIB with conflict resolution, then clears queue */
         for (auto& [prefix, anns] : received_queue) {
             for (auto& ann : anns) {
-                ann.AS_path.insert(ann.AS_path.begin(), my_asn); /* Prepend this AS to the path */
-                /* next_hop is the sender's ASN, set correctly by send_to_neighbors before enqueueing */
+                /* BGP loop prevention: drop if this AS already appears in the path */
+                if (std::find(ann.AS_path.begin(), ann.AS_path.end(), my_asn) != ann.AS_path.end())
+                    continue;
+                ann.AS_path.push_back(my_asn); /* Append this AS — path stored oldest-first, reversed on output */
                 auto it = local_rib.find(prefix);
                 if (it == local_rib.end() || is_better_than(ann, it->second))
                     local_rib[prefix] = ann; /* Only store if better than current entry */
@@ -89,6 +94,11 @@ public:
 };
 
 class ROV : public BGP {
+public:
+    void enqueue(const std::string& prefix, Announcement ann, Relationship from_rel, int next_hop_asn) override { /* ROV: silently drop announcements that fail origin validation */
+        if (ann.rov_invalid) return;
+        BGP::enqueue(prefix, std::move(ann), from_rel, next_hop_asn);
+    }
 };
 
 struct ASGraph {
@@ -121,11 +131,13 @@ struct ASGraph {
 
         void add_edge(int u, int v, int rel) {
             if (rel == -1) {
-                providers_[u].push_back(v);
-                customers_[v].push_back(u);
-            } else if (rel == 1) {
+                /* CAIDA convention: rel=-1 means u is provider of v */
                 customers_[u].push_back(v);
                 providers_[v].push_back(u);
+            } else if (rel == 1) {
+                /* CAIDA convention: rel=1 means u is customer of v */
+                providers_[u].push_back(v);
+                customers_[v].push_back(u);
             } else if (rel == 0) {
                 peers_[u].push_back(v);
                 peers_[v].push_back(u);
@@ -140,12 +152,21 @@ struct ASGraph {
 
         int size() const { return providers_.size(); }
 
-        std::vector<int> get_provider(int node) const { return providers_[node]; }
-        std::vector<int> get_customer(int node) const { return customers_[node]; }
-        std::vector<int> get_peer(int node) const { return peers_[node]; }
+        const std::vector<int>& get_provider(int node) const { return providers_[node]; }
+        const std::vector<int>& get_customer(int node) const { return customers_[node]; }
+        const std::vector<int>& get_peer(int node) const { return peers_[node]; }
 
         void ASN_to_policy(int node) {
             policies_[node] = std::make_unique<BGP>();
+        }
+
+        void ASN_to_policy_if_absent(int node) {
+            if (!policies_.count(node))
+                policies_[node] = std::make_unique<BGP>();
+        }
+
+        void ASN_to_rov_policy(int node) { /* Assigns an ROV-enabled policy to the given node */
+            policies_[node] = std::make_unique<ROV>();
         }
 
         BGP* get_bgp(int asn) { /* Returns the BGP policy for a given ASN, or nullptr if none assigned */
@@ -156,42 +177,43 @@ struct ASGraph {
             return dynamic_cast<BGP*>(pit->second.get());
         }
 
+        const BGP* get_bgp(int asn) const { /* Const version for read-only access */
+            auto it = asn_to_index.find(asn);
+            if (it == asn_to_index.end()) return nullptr;
+            auto pit = policies_.find(it->second);
+            if (pit == policies_.end()) return nullptr;
+            return dynamic_cast<const BGP*>(pit->second.get());
+        }
+
         std::unordered_map<int,int> asn_to_index; /* Returns index from ASNode */
         std::vector<int> index_to_asn;             /* Return ASNode from index */
 
         std::vector<std::vector<int>> compute_rank() {
-            int n = providers_.size(); /* Alternatively use customers_, they both represent the total # of nodes anyway */
-            std::vector<int> rank_of(n, -1);
-            std::vector<std::vector<int>> ranks;
+            int n = providers_.size();
+            std::vector<int> rank_of(n, 0);
+            /* remaining_customers[i] tracks how many of i's customers have not yet been ranked;
+               a node is ready to be ranked only once all its customers have a rank, ensuring
+               rank[provider] > rank[customer] for every provider-customer pair. */
+            std::vector<int> remaining_customers(n);
+            for (int i = 0; i < n; i++)
+                remaining_customers[i] = (int)customers_[i].size();
 
-            /* Finds all ASNs w/o customers, use cust, assigned to 0 at first */
-            std::vector<int> current_rank;
-            for (int asn = 0; asn < n; asn++) {
-                if (customers_[asn].empty()) {
-                    rank_of[asn] = 0;
-                    current_rank.push_back(asn);
+            std::queue<int> q;
+            for (int i = 0; i < n; i++)
+                if (remaining_customers[i] == 0) q.push(i);
+
+            while (!q.empty()) {
+                int cur = q.front(); q.pop();
+                for (int prov : providers_[cur]) {
+                    if (rank_of[prov] < rank_of[cur] + 1)
+                        rank_of[prov] = rank_of[cur] + 1;
+                    if (--remaining_customers[prov] == 0) q.push(prov);
                 }
             }
 
-            ranks.push_back(current_rank);
-
-            /* BFS upwards */
-            int r = 1;
-            while (true) {
-                std::vector<int> next_rank;
-                for (int asn : ranks[r-1]) {
-                    for (int prov : providers_[asn]) {
-                        if (rank_of[prov] == -1) {
-                            rank_of[prov] = r;
-                            next_rank.push_back(prov);
-                        }
-                    }
-                }
-                if (next_rank.empty()) break;
-                ranks.push_back(next_rank);
-                r++;
-            }
-
+            int max_rank = *std::max_element(rank_of.begin(), rank_of.end());
+            std::vector<std::vector<int>> ranks(max_rank + 1);
+            for (int i = 0; i < n; i++) ranks[rank_of[i]].push_back(i);
             return ranks;
         }
 };

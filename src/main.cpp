@@ -1,4 +1,6 @@
 #include "graph_builder.hpp"
+#include "propagator.hpp"
+#include "output.hpp"
 #include <iostream>
 #include <cassert>
 #include <fstream>
@@ -7,13 +9,13 @@
 #include <string>
 
 using Clock = std::chrono::high_resolution_clock;
-using Ms    = std::chrono::duration<double, std::milli>;
+using Sec   = std::chrono::duration<double>;
 
 static void runTimed(const char* name, void (*fn)()) {
     auto t0 = Clock::now();
     fn();
-    double ms = Ms(Clock::now() - t0).count();
-    std::cout << "  time: " << ms << " ms\n";
+    double s = Sec(Clock::now() - t0).count();
+    std::cout << "  time: " << s << " s\n";
 }
 
 // Writes a minimal synthetic CAIDA-format file and returns its path.
@@ -21,24 +23,24 @@ static std::string writeSyntheticCAIDA(const std::string& path) {
     std::ofstream f(path);
     // Comments must be skipped
     f << "# Generated synthetic CAIDA test file\n";
-    // ASN 1 (provider) -> ASN 2 (customer): rel = 1
-    f << "1|2|1|bgp\n";
-    // ASN 3 (customer) -> ASN 1 (provider): rel = -1
-    f << "3|1|-1|bgp\n";
+    // ASN 1 (provider) -> ASN 2 (customer): rel = -1
+    f << "1|2|-1|bgp\n";
+    // ASN 3 (customer) -> ASN 1 (provider): rel = 1
+    f << "3|1|1|bgp\n";
     // ASN 2 <-> ASN 4 peers: rel = 0
     f << "2|4|0|bgp\n";
     // ASN 5 isolated provider chain: 5 -> 6 -> 7 (no cycle)
-    f << "5|6|1|bgp\n";
-    f << "6|7|1|bgp\n";
+    f << "5|6|-1|bgp\n";
+    f << "6|7|-1|bgp\n";
     return path;
 }
 
 static std::string writeCyclicCAIDA(const std::string& path) {
     std::ofstream f(path);
     f << "# Cyclic test: 10 -> 11 -> 12 -> 10 (provider chain)\n";
-    f << "10|11|1|bgp\n";  // 10 is provider of 11
-    f << "11|12|1|bgp\n";  // 11 is provider of 12
-    f << "12|10|1|bgp\n";  // 12 is provider of 10  <-- closes cycle
+    f << "10|11|-1|bgp\n";  // 10 is provider of 11
+    f << "11|12|-1|bgp\n";  // 11 is provider of 12
+    f << "12|10|-1|bgp\n";  // 12 is provider of 10  <-- closes cycle
     return path;
 }
 
@@ -159,8 +161,8 @@ static void test_rank_simple_dag() {
     int a = g.add_asn(1);
     int b = g.add_asn(2);
     int c = g.add_asn(3);
-    g.add_edge(a, b, 1); // a is provider of b
-    g.add_edge(b, c, 1); // b is provider of c
+    g.add_edge(a, b, -1); // a is provider of b
+    g.add_edge(b, c, -1); // b is provider of c
 
     auto ranks = g.compute_rank();
     assert(ranks.size() == 3);
@@ -184,10 +186,10 @@ static void test_rank_multi_level() {
     int b = g.add_asn(20);
     int c = g.add_asn(30);
     int d = g.add_asn(40);
-    g.add_edge(a, b, 1);
-    g.add_edge(a, c, 1);
-    g.add_edge(b, d, 1);
-    g.add_edge(c, d, 1);
+    g.add_edge(a, b, -1);
+    g.add_edge(a, c, -1);
+    g.add_edge(b, d, -1);
+    g.add_edge(c, d, -1);
 
     auto ranks = g.compute_rank();
     assert(ranks.size() == 3);
@@ -195,6 +197,48 @@ static void test_rank_multi_level() {
     assert(ranks[1].size() == 2);
     assert(ranks[2].size() == 1 && ranks[2][0] == a);
     std::cout << "PASS test_rank_multi_level\n";
+}
+
+static void test_rov_drops_invalid() {
+    // ROV-enabled AS must drop any announcement with rov_invalid == true
+    ASGraph g;
+    int idx = g.add_asn(1);
+    g.ASN_to_rov_policy(idx);
+
+    BGP* bgp = g.get_bgp(1);
+    assert(bgp != nullptr);
+
+    Announcement ann;
+    ann.prefix = "10.0.0.0/8";
+    ann.AS_path = {5};
+    ann.next_hop = 5;
+    ann.rov_invalid = true;
+    bgp->enqueue("10.0.0.0/8", ann, Relationship::CUSTOMER, ann.next_hop);
+    bgp->process_queue(1);
+
+    assert(bgp->get_rib_entry("10.0.0.0/8") == nullptr); // dropped
+    std::cout << "PASS test_rov_drops_invalid\n";
+}
+
+static void test_non_rov_accepts_invalid() {
+    // Regular BGP AS must store announcements regardless of rov_invalid flag
+    ASGraph g;
+    int idx = g.add_asn(2);
+    g.ASN_to_policy(idx);
+
+    BGP* bgp = g.get_bgp(2);
+    assert(bgp != nullptr);
+
+    Announcement ann;
+    ann.prefix = "10.0.0.0/8";
+    ann.AS_path = {5};
+    ann.next_hop = 5;
+    ann.rov_invalid = true;
+    bgp->enqueue("10.0.0.0/8", ann, Relationship::CUSTOMER, ann.next_hop);
+    bgp->process_queue(2);
+
+    assert(bgp->get_rib_entry("10.0.0.0/8") != nullptr); // accepted
+    std::cout << "PASS test_non_rov_accepts_invalid\n";
 }
 
 static void test_conflict_relationship() {
@@ -208,13 +252,13 @@ static void test_conflict_relationship() {
     from_prov.prefix = "1.0.0.0/8";
     from_prov.AS_path = {5};
     from_prov.next_hop = 5;
-    bgp->enqueue("1.0.0.0/8", from_prov, Relationship::PROVIDER);
+    bgp->enqueue("1.0.0.0/8", from_prov, Relationship::PROVIDER, from_prov.next_hop);
 
     Announcement from_cust;
     from_cust.prefix = "1.0.0.0/8";
     from_cust.AS_path = {7};
     from_cust.next_hop = 7;
-    bgp->enqueue("1.0.0.0/8", from_cust, Relationship::CUSTOMER);
+    bgp->enqueue("1.0.0.0/8", from_cust, Relationship::CUSTOMER, from_cust.next_hop);
 
     bgp->process_queue(10);
 
@@ -233,15 +277,15 @@ static void test_conflict_path_length() {
 
     Announcement long_path;
     long_path.prefix = "2.0.0.0/8";
-    long_path.AS_path = {3, 4, 5}; // length 3 (becomes 4 after prepend)
+    long_path.AS_path = {3, 4, 5}; // length 3 (becomes 4 after append)
     long_path.next_hop = 3;
-    bgp->enqueue("2.0.0.0/8", long_path, Relationship::CUSTOMER);
+    bgp->enqueue("2.0.0.0/8", long_path, Relationship::CUSTOMER, long_path.next_hop);
 
     Announcement short_path;
     short_path.prefix = "2.0.0.0/8";
-    short_path.AS_path = {7}; // length 1 (becomes 2 after prepend)
+    short_path.AS_path = {7}; // length 1 (becomes 2 after append)
     short_path.next_hop = 7;
-    bgp->enqueue("2.0.0.0/8", short_path, Relationship::CUSTOMER);
+    bgp->enqueue("2.0.0.0/8", short_path, Relationship::CUSTOMER, short_path.next_hop);
 
     bgp->process_queue(10);
 
@@ -263,13 +307,13 @@ static void test_conflict_next_hop() {
     ann_high.prefix = "3.0.0.0/8";
     ann_high.AS_path = {99};
     ann_high.next_hop = 99;
-    bgp->enqueue("3.0.0.0/8", ann_high, Relationship::PEER);
+    bgp->enqueue("3.0.0.0/8", ann_high, Relationship::PEER, ann_high.next_hop);
 
     Announcement ann_low;
     ann_low.prefix = "3.0.0.0/8";
     ann_low.AS_path = {1};
     ann_low.next_hop = 1;
-    bgp->enqueue("3.0.0.0/8", ann_low, Relationship::PEER);
+    bgp->enqueue("3.0.0.0/8", ann_low, Relationship::PEER, ann_low.next_hop);
 
     bgp->process_queue(10);
 
@@ -288,44 +332,57 @@ static void test_reverse_mapping() {
     std::cout << "PASS test_reverse_mapping\n";
 }
 
-int main() {
+static void run_simulation(const std::string& caida_file,
+                           const std::string& anns_file,
+                           const std::string& rov_file,
+                           const std::string& out_file) {
+    auto t0 = Clock::now();
+    auto g = buildGraph(caida_file);
+    std::cout << "Graph built: " << g.size() << " ASes in "
+              << Sec(Clock::now() - t0).count() << " s\n";
+
+    if (detectProviderCustomerCycle(g))
+        std::cout << "WARNING: provider/customer cycle detected\n";
+
+    load_rov_asns(g, rov_file);
+    load_announcements(g, anns_file);
+
+    t0 = Clock::now();
+    propagate(g);
+    std::cout << "Propagation done in " << Sec(Clock::now() - t0).count() << " s\n";
+
+    write_ribs_csv(g, out_file);
+    std::cout << "RIBs written to " << out_file << "\n";
+}
+
+int main(int argc, char* argv[]) {
+    // Usage: ./a.out [caida_file anns_file rov_asns_file output_file]
+    // With no args: run unit tests then simulate with default input/ files.
+    if (argc == 5) {
+        run_simulation(argv[1], argv[2], argv[3], argv[4]);
+        return 0;
+    }
+
     std::cout << "=== BGP Graph Builder Tests ===\n";
-    
-    runTimed("test_node_count",            test_node_count);
-    runTimed("test_parse_relationships",   test_parse_relationships);
-    runTimed("test_no_cycle_acyclic",      test_no_cycle_acyclic);
-    runTimed("test_cycle_detected",        test_cycle_detected);
-    runTimed("test_comment_and_blank_skipped", test_comment_and_blank_skipped);
-    runTimed("test_seed_rib_contains_prefix",  test_seed_rib_contains_prefix);
-    runTimed("test_seed_as_path_correct",      test_seed_as_path_correct);
-    runTimed("test_conflict_relationship", test_conflict_relationship);
-    runTimed("test_conflict_path_length",  test_conflict_path_length);
-    runTimed("test_conflict_next_hop",     test_conflict_next_hop);
-    runTimed("test_reverse_mapping",       test_reverse_mapping);
-    runTimed("test_rank_simple_dag",       test_rank_simple_dag);
-    runTimed("test_rank_multi_level",      test_rank_multi_level);
 
-    std::cout << "=== All tests passed ===" << std::endl;
-    auto totalStart = Clock::now();
-    std::string filepath = "src/CAIDA.txt";
-    auto g = buildGraph(filepath);
-    double totalMs = Ms(Clock::now() - totalStart).count();
-    std::cout << "Total time to build : " << totalMs << " ms" << std::endl; 
-    std::cout << "AS nodes: " << g.size() << "\n";
-    if (detectProviderCustomerCycle(g)){
-	    std::cout << "There are cycles in this graph" << std::endl;
-    }
-    else{
-	    std::cout << "There are no cycles in this graph" << std::endl;
-    }
+    runTimed("test_node_count",               test_node_count);
+    runTimed("test_parse_relationships",      test_parse_relationships);
+    runTimed("test_no_cycle_acyclic",         test_no_cycle_acyclic);
+    runTimed("test_cycle_detected",           test_cycle_detected);
+    runTimed("test_comment_and_blank_skipped",test_comment_and_blank_skipped);
+    runTimed("test_seed_rib_contains_prefix", test_seed_rib_contains_prefix);
+    runTimed("test_seed_as_path_correct",     test_seed_as_path_correct);
+    runTimed("test_rov_drops_invalid",        test_rov_drops_invalid);
+    runTimed("test_non_rov_accepts_invalid",  test_non_rov_accepts_invalid);
+    runTimed("test_conflict_relationship",    test_conflict_relationship);
+    runTimed("test_conflict_path_length",     test_conflict_path_length);
+    runTimed("test_conflict_next_hop",        test_conflict_next_hop);
+    runTimed("test_reverse_mapping",          test_reverse_mapping);
+    runTimed("test_rank_simple_dag",          test_rank_simple_dag);
+    runTimed("test_rank_multi_level",         test_rank_multi_level);
 
-    int origin_asn = 1;
-    if (g.asn_to_index.count(origin_asn)) {
-        int origin_idx = g.asn_to_index.at(origin_asn);
-        g.ASN_to_policy(origin_idx);
-        if (BGP* bgp = g.get_bgp(origin_asn))
-            bgp->seed("1.2.0.0/16", origin_asn);
-    }
+    std::cout << "=== All tests passed ===\n\n";
 
+    run_simulation("input/CAIDA.txt", "input/anns.csv", "input/rov_asns.csv", "ribs.csv");
     return 0;
 }

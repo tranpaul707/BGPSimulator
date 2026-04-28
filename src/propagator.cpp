@@ -1,5 +1,14 @@
 #include "propagator.hpp"
 
+void assign_rov_policies(ASGraph& g, const std::vector<int>& rov_asns) { /* Assigns ROV policies to each ASN in the list */
+    for (int asn : rov_asns) {
+        if (g.asn_to_index.count(asn)) {
+            int idx = g.asn_to_index.at(asn);
+            g.ASN_to_rov_policy(idx);
+        }
+    }
+}
+
 /* Sends all local RIB entries from sender to each neighbor, tagging each with the given relationship */
 static void send_to_neighbors(ASGraph& g, int sender_idx, const std::vector<int>& neighbor_indices, Relationship rel) {
     int sender_asn = g.index_to_asn[sender_idx];
@@ -10,11 +19,8 @@ static void send_to_neighbors(ASGraph& g, int sender_idx, const std::vector<int>
         int recv_asn = g.index_to_asn[recv_idx];
         BGP* recv = g.get_bgp(recv_asn);
         if (!recv) continue;
-        for (const auto& [prefix, ann] : sender->get_local_rib()) {
-            Announcement to_send = ann;
-            to_send.next_hop = sender_asn; /* Receiver's next hop is always the direct sender */
-            recv->enqueue(prefix, to_send, rel);
-        }
+        for (const auto& [prefix, ann] : sender->get_local_rib())
+            recv->enqueue(prefix, ann, rel, sender_asn); /* next_hop and from_rel set inside enqueue — one copy total */
     }
 }
 
