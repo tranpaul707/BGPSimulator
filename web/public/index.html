@@ -7,6 +7,7 @@
 <meta name="description" content="Step through BGP route propagation, hijacks and origin validation on a small network, then run it on 78,370 real networks.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
+<script type="module" src="slides.js"></script>
 <script type="module" src="stepper.js"></script>
 <script type="module" src="internet.js"></script>
 </head>
@@ -14,10 +15,52 @@
 <header class="intro wrap">
   <h1>How a route spreads across the Internet</h1>
   <p>The Internet is made of tens of thousands of separate networks, called autonomous systems (ASes). They use BGP to tell each other which addresses they can reach. This simulator follows one announcement from network to network, first on a small example and then on 78,370 real ones.</p>
-  <nav aria-label="Sections"><a href="#steps">Step by step</a><a href="#internet">Full Internet</a><a href="#code">Inside the code</a></nav>
+  <nav aria-label="Sections"><a href="#basics">The basics</a><a href="#steps">Step by step</a><a href="#internet">Full Internet</a><a href="#code">Inside the code</a></nav>
 </header>
 
 <main>
+<section id="basics" class="wrap">
+  <h2>The basics</h2>
+  <div class="deck" role="region" aria-label="The basics, in 7 slides">
+    <div id="track" tabindex="0" role="group" aria-label="Slides, use the left and right arrow keys">
+      <article class="slide on" aria-label="1 of 7">
+        <svg data-art="networks" viewBox="0 0 460 290" role="img" aria-label="A network numbered 11 connected to a phone company, a university and a video site."></svg>
+        <div><h3>The Internet is thousands of networks</h3><p>Your phone company, a university and a video site each run their own network. Every network has a number, and connects to a few others. Together they make up the Internet.</p></div>
+      </article>
+      <article class="slide" aria-label="2 of 7">
+        <svg data-art="announce" viewBox="0 0 460 290" role="img" aria-label="Network 31 tells 21, which tells 11. The path is 11, 21, 31."></svg>
+        <div><h3>Networks spread the word</h3><p>Network 31 owns a block of addresses, so it tells its neighbours: “Reach these through me.” They pass it on, and each one adds its own number. The list of numbers is the path back to the owner.</p></div>
+      </article>
+      <article class="slide" aria-label="3 of 7">
+        <svg data-art="money" viewBox="0 0 460 290" role="img" aria-label="Networks 21 and 22 each pay their provider, 11. They are also peers of each other."></svg>
+        <div><h3>Some networks pay others</h3><p>A customer pays a provider to connect it to the rest of the Internet. Peers are two networks that swap traffic directly, usually for free.</p></div>
+      </article>
+      <article class="slide" aria-label="4 of 7">
+        <svg data-art="travel" viewBox="0 0 460 290" role="img" aria-label="A route goes up from rank 0 to rank 2, across to a peer, then down to rank 0."></svg>
+        <div><h3>News goes up, across, then down</h3><p>First, customers tell their providers. Next, peers tell each other, once. Last, providers tell their customers. Rank shows the order: rank 0 networks have no customers, and providers always rank above their customers.</p></div>
+      </article>
+      <article class="slide" aria-label="5 of 7">
+        <svg data-art="choose" viewBox="0 0 460 290" role="img" aria-label="Network 12 hears routes from a customer, a peer and a provider, and picks the customer’s."></svg>
+        <div><h3>Each network keeps one route</h3><p>If it hears several, it prefers a customer’s route, then a peer’s, then a provider’s. If that’s a tie, the shortest path wins. If it’s still a tie, the lowest-numbered neighbour wins.</p></div>
+      </article>
+      <article class="slide" aria-label="6 of 7">
+        <svg data-art="hijack" viewBox="0 0 460 290" role="img" aria-label="Networks 21 and 12 use the owner’s route. Networks 23 and 34 use the hijacker’s."></svg>
+        <div><h3>Anyone can make a false claim</h3><p>A hijacker announces addresses it doesn’t own. Networks that believe it send their traffic the wrong way. Blue networks here reach the real owner, and orange ones reach the hijacker.</p></div>
+      </article>
+      <article class="slide" aria-label="7 of 7">
+        <svg data-art="validate" viewBox="0 0 460 290" role="img" aria-label="Network 13 drops the hijacker’s route and passes the real one on to network 23."></svg>
+        <div><h3>Checking stops the spread</h3><p>Some networks check who is allowed to announce an address, and drop false claims. This also protects the networks that get their routes from them. The more networks that check, the less a hijack spreads.</p></div>
+      </article>
+    </div>
+    <div class="deck-controls">
+      <button id="slide-back" type="button">Back</button>
+      <progress id="slide-bar" max="7" value="1" aria-hidden="true"></progress>
+      <span id="slide-count" role="status">1 of 7</span>
+      <button id="slide-next" type="button" class="primary">Next</button>
+    </div>
+  </div>
+</section>
+
 <section id="steps" class="wrap">
   <h2>Step by step</h2>
   <p class="lede">Fifteen made-up networks. Providers sit above their customers, and dashed lines join peers. Select any network to see the routes it was offered and why it chose one.</p>
