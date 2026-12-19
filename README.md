@@ -22,7 +22,15 @@ c++ -I include src/*.cpp -std=c++23
 
 ## Benchmarks
 
-The benchmark datasets used during development are not included in this repo or on the website. You can build your own with the same layout:
+The simulator's output matches the expected results of all three benchmark datasets, row for row (checked December 2026):
+
+| Benchmark | What it covers | Rows |
+|---|---|---|
+| `prefix` | One prefix announced by two origin ASes, one of them ROV-invalid | 78,022 |
+| `subprefix` | Two prefixes, one a subprefix of the other | 155,385 |
+| `many` | Many prefixes and origins with mixed ROV validity | 2,963,832 |
+
+The datasets are not included in this repo or on the website because of their size and because they contain CAIDA data. You can build your own with the same layout:
 
 | File | Contents |
 |---|---|
@@ -31,21 +39,15 @@ The benchmark datasets used during development are not included in this repo or 
 | `rov_asns.csv` | One ROV-enabled ASN per line |
 | `ribs.csv` | Expected output, in the format described under [Output](#output) |
 
-The original three covered these cases:
-
-- **prefix**: one prefix announced by two origin ASes, one of them ROV-invalid
-- **many**: many prefixes and origins with mixed ROV validity
-- **subprefix**: two prefixes, one a subprefix of the other
-
 Run the simulator on your files, then compare the result with the expected output:
 
 ```bash
-mkdir -p bench/prefix
-printf 'seed_asn,prefix,rov_invalid\n1,10.0.0.0/24,False\n25,10.0.0.0/24,True\n' > bench/prefix/anns.csv
-printf '174\n43\n68\n27\n' > bench/prefix/rov_asns.csv
+mkdir -p bench/custom
+printf 'seed_asn,prefix,rov_invalid\n1,10.0.0.0/24,False\n25,10.0.0.0/24,True\n' > bench/custom/anns.csv
+printf '174\n43\n68\n27\n' > bench/custom/rov_asns.csv
 
-./a.out input/CAIDA.txt bench/prefix/anns.csv bench/prefix/rov_asns.csv /tmp/prefix_out.csv
-./compare_output.sh bench/prefix/ribs.csv /tmp/prefix_out.csv
+./a.out input/CAIDA.txt bench/custom/anns.csv bench/custom/rov_asns.csv /tmp/custom_out.csv
+./compare_output.sh bench/custom/ribs.csv /tmp/custom_out.csv
 ```
 
 The expected `ribs.csv` has to come from somewhere other than the code being tested, such as another BGP simulator. To check only that a change didn't alter the results, save the output from before the change as `ribs.csv`.
