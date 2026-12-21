@@ -1,0 +1,65 @@
+name: Tests
+
+# Only pushes to dev and prod. Pull requests, tags and other branches don't trigger it.
+on:
+  push:
+    branches: [dev, prod]
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    name: C++ simulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: c++ -O3 -I include src/*.cpp -std=c++23 -pthread -o "$RUNNER_TEMP/sim"
+      - name: Unit tests and default simulation
+        run: '"$RUNNER_TEMP/sim"'
+      - name: Benchmarks, one thread
+        run: tests/check_benchmarks.sh "$RUNNER_TEMP/sim" 1
+      - name: Benchmarks, four threads
+        run: tests/check_benchmarks.sh "$RUNNER_TEMP/sim" 4
+
+  sanitizers:
+    name: Sanitizer (${{ matrix.sanitizer }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ThreadSanitizer needs about 5 GB for the full-size runs, so it gets the two small benchmarks
+          - sanitizer: thread
+            benchmarks: prefix subprefix
+          - sanitizer: address,undefined
+            benchmarks: prefix subprefix many
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: >
+          c++ -O1 -g -fsanitize=${{ matrix.sanitizer }} -fno-sanitize-recover=all
+          -I include src/*.cpp -std=c++23 -pthread -o "$RUNNER_TEMP/sim"
+      # ThreadSanitizer can fail to start when the kernel randomizes addresses too widely
+      - run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Unit tests and default simulation
+        if: matrix.sanitizer != 'thread'
+        run: '"$RUNNER_TEMP/sim"'
+      - name: Benchmarks, four threads
+        run: tests/check_benchmarks.sh "$RUNNER_TEMP/sim" 4 ${{ matrix.benchmarks }}
+
+  website:
+    name: Website matches simulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The tests use only Node built-ins, so there is no npm install
+      - run: npm test
+        working-directory: web
