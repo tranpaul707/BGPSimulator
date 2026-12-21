@@ -6,6 +6,7 @@
 #include <fstream>
 #include <sstream>
 #include <chrono>
+#include <cstdlib>
 #include <string>
 
 using Clock = std::chrono::high_resolution_clock;
@@ -332,10 +333,142 @@ static void test_reverse_mapping() {
     std::cout << "PASS test_reverse_mapping\n";
 }
 
+// ---- propagate() on small graphs. Expected paths are worked out by hand from the
+// export rules, so they don't depend on the simulator or its JavaScript port.
+
+struct Edge { int a, b, rel; }; // rel as in CAIDA: -1 = a is provider of b, 0 = peers
+
+static ASGraph make_graph(const std::vector<Edge>& edges, const std::vector<int>& rov_asns = {}) {
+    ASGraph g;
+    for (const Edge& e : edges) {
+        int a = g.add_asn(e.a), b = g.add_asn(e.b);
+        g.add_edge(a, b, e.rel);
+        g.ASN_to_policy_if_absent(a);
+        g.ASN_to_policy_if_absent(b);
+    }
+    assign_rov_policies(g, rov_asns);
+    return g;
+}
+
+// Checks one AS's route, newest hop first ("3 1 2"), or "" for no route.
+static void expect_path(ASGraph& g, int asn, const std::string& prefix, const std::string& want) {
+    std::string got;
+    if (const Announcement* ann = g.get_bgp(asn)->get_rib_entry(prefix))
+        for (auto it = ann->AS_path.rbegin(); it != ann->AS_path.rend(); ++it)
+            got += (got.empty() ? "" : " ") + std::to_string(*it);
+    if (got != want) {
+        std::cerr << "FAIL AS" << asn << " " << prefix << ": got \"" << got << "\", want \"" << want << "\"\n";
+        std::abort();
+    }
+}
+
+static void test_customer_route_goes_to_everyone() {
+    // 5 provides 1 and 6; 1 provides 2 and 4, and peers with 3. AS 2 announces.
+    ASGraph g = make_graph({{5, 1, -1}, {5, 6, -1}, {1, 2, -1}, {1, 4, -1}, {1, 3, 0}});
+    g.get_bgp(2)->seed("p", 2);
+    propagate(g);
+    expect_path(g, 2, "p", "2");
+    expect_path(g, 1, "p", "1 2");
+    expect_path(g, 5, "p", "5 1 2");   // to a provider
+    expect_path(g, 3, "p", "3 1 2");   // to a peer
+    expect_path(g, 4, "p", "4 1 2");   // to a customer
+    expect_path(g, 6, "p", "6 5 1 2");
+    std::cout << "PASS test_customer_route_goes_to_everyone\n";
+}
+
+static void test_peer_route_goes_only_to_customers() {
+    // 2 hears the route from its peer 1. 2 has customer 3, peer 4 and provider 5.
+    ASGraph g = make_graph({{1, 2, 0}, {2, 3, -1}, {2, 4, 0}, {5, 2, -1}});
+    g.get_bgp(1)->seed("p", 1);
+    propagate(g);
+    expect_path(g, 2, "p", "2 1");
+    expect_path(g, 3, "p", "3 2 1");
+    expect_path(g, 4, "p", "");
+    expect_path(g, 5, "p", "");
+    std::cout << "PASS test_peer_route_goes_only_to_customers\n";
+}
+
+static void test_provider_route_goes_only_to_customers() {
+    // 2 hears the route from its provider 1. 2 has customer 3, peer 4 and another provider 5.
+    ASGraph g = make_graph({{1, 2, -1}, {2, 3, -1}, {2, 4, 0}, {5, 2, -1}});
+    g.get_bgp(1)->seed("p", 1);
+    propagate(g);
+    expect_path(g, 2, "p", "2 1");
+    expect_path(g, 3, "p", "3 2 1");
+    expect_path(g, 4, "p", "");
+    expect_path(g, 5, "p", "");
+    std::cout << "PASS test_provider_route_goes_only_to_customers\n";
+}
+
+static void test_propagate_route_choice() {
+    // 1 can reach 3 through its customer 2, or directly as a peer: customer wins though longer
+    ASGraph rel = make_graph({{1, 2, -1}, {2, 3, -1}, {1, 3, 0}});
+    rel.get_bgp(3)->seed("p", 3);
+    propagate(rel);
+    expect_path(rel, 1, "p", "1 2 3");
+
+    // Both routes come from customers: the shorter wins despite its higher next hop
+    ASGraph len = make_graph({{1, 2, -1}, {2, 4, -1}, {4, 5, -1}, {1, 3, -1}, {3, 5, -1}});
+    len.get_bgp(5)->seed("p", 5);
+    propagate(len);
+    expect_path(len, 1, "p", "1 3 5");
+    std::cout << "PASS test_propagate_route_choice\n";
+}
+
+static void test_propagate_drops_loops() {
+    // 1 provides 2 and 2 provides 3. AS 3's own route comes back down to it and must be dropped.
+    ASGraph g = make_graph({{1, 2, -1}, {2, 3, -1}});
+    g.get_bgp(3)->seed("p", 3);
+    propagate(g);
+    expect_path(g, 3, "p", "3");
+    expect_path(g, 2, "p", "2 3");
+    expect_path(g, 1, "p", "1 2 3");
+    std::cout << "PASS test_propagate_drops_loops\n";
+}
+
+static void test_propagate_rov_blocks_mid_path() {
+    // Chain 1 > 2 > 3 > 4 with ROV at 2. 3 also provides 5. AS 4 announces one invalid prefix, one valid.
+    ASGraph g = make_graph({{1, 2, -1}, {2, 3, -1}, {3, 4, -1}, {3, 5, -1}}, {2});
+    g.get_bgp(4)->seed("bad", 4, true);
+    g.get_bgp(4)->seed("good", 4);
+    propagate(g);
+    expect_path(g, 3, "bad", "3 4");
+    expect_path(g, 5, "bad", "5 3 4");
+    expect_path(g, 2, "bad", "");
+    expect_path(g, 1, "bad", "");      // no ROV here, but 2 never passed it on
+    expect_path(g, 1, "good", "1 2 3 4");
+    std::cout << "PASS test_propagate_rov_blocks_mid_path\n";
+}
+
+static void test_propagate_two_origins() {
+    // 1 provides 2, 3 and 6; 2 provides 4; 3 provides 5. AS 4 (invalid) and AS 5 announce the same prefix.
+    const std::vector<Edge> edges = {{1, 2, -1}, {1, 3, -1}, {1, 6, -1}, {2, 4, -1}, {3, 5, -1}};
+
+    ASGraph open = make_graph(edges);
+    open.get_bgp(4)->seed("p", 4, true);
+    open.get_bgp(5)->seed("p", 5);
+    propagate(open);
+    expect_path(open, 2, "p", "2 4");
+    expect_path(open, 3, "p", "3 5");
+    expect_path(open, 1, "p", "1 2 4"); // same length, so the lower next hop wins
+    expect_path(open, 6, "p", "6 1 2 4");
+
+    // With ROV at 1, only the valid origin gets past it
+    ASGraph rov = make_graph(edges, {1});
+    rov.get_bgp(4)->seed("p", 4, true);
+    rov.get_bgp(5)->seed("p", 5);
+    propagate(rov);
+    expect_path(rov, 1, "p", "1 3 5");
+    expect_path(rov, 6, "p", "6 1 3 5");
+    expect_path(rov, 2, "p", "2 4");
+    std::cout << "PASS test_propagate_two_origins\n";
+}
+
 static void run_simulation(const std::string& caida_file,
                            const std::string& anns_file,
                            const std::string& rov_file,
-                           const std::string& out_file) {
+                           const std::string& out_file,
+                           int num_threads = 0) {
     auto t0 = Clock::now();
     auto g = buildGraph(caida_file);
     std::cout << "Graph built: " << g.size() << " ASes in "
@@ -348,7 +481,7 @@ static void run_simulation(const std::string& caida_file,
     load_announcements(g, anns_file);
 
     t0 = Clock::now();
-    propagate(g);
+    propagate(g, num_threads);
     std::cout << "Propagation done in " << Sec(Clock::now() - t0).count() << " s\n";
 
     write_ribs_csv(g, out_file);
@@ -356,10 +489,10 @@ static void run_simulation(const std::string& caida_file,
 }
 
 int main(int argc, char* argv[]) {
-    // Usage: ./a.out [caida_file anns_file rov_asns_file output_file]
+    // Usage: ./a.out [caida_file anns_file rov_asns_file output_file [threads]]
     // With no args: run unit tests then simulate with default input/ files.
-    if (argc == 5) {
-        run_simulation(argv[1], argv[2], argv[3], argv[4]);
+    if (argc == 5 || argc == 6) {
+        run_simulation(argv[1], argv[2], argv[3], argv[4], argc == 6 ? std::atoi(argv[5]) : 0);
         return 0;
     }
 
@@ -380,6 +513,14 @@ int main(int argc, char* argv[]) {
     runTimed("test_reverse_mapping",          test_reverse_mapping);
     runTimed("test_rank_simple_dag",          test_rank_simple_dag);
     runTimed("test_rank_multi_level",         test_rank_multi_level);
+
+    runTimed("test_customer_route_goes_to_everyone", test_customer_route_goes_to_everyone);
+    runTimed("test_peer_route_goes_only_to_customers", test_peer_route_goes_only_to_customers);
+    runTimed("test_provider_route_goes_only_to_customers", test_provider_route_goes_only_to_customers);
+    runTimed("test_propagate_route_choice", test_propagate_route_choice);
+    runTimed("test_propagate_drops_loops", test_propagate_drops_loops);
+    runTimed("test_propagate_rov_blocks_mid_path", test_propagate_rov_blocks_mid_path);
+    runTimed("test_propagate_two_origins", test_propagate_two_origins);
 
     std::cout << "=== All tests passed ===\n\n";
 

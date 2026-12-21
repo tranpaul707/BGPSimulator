@@ -5,6 +5,7 @@
 #include <memory>
 #include <queue>
 #include <algorithm>
+#include <utility>
 
 enum class Relationship {
     ORIGIN,
@@ -88,6 +89,23 @@ public:
         return &it->second;
     }
 
+    /* New policy of the same type with no routes, used as one propagation batch's private state */
+    virtual std::unique_ptr<BGP> make_empty() const { return std::make_unique<BGP>(); }
+
+    void set_rib_entry(Announcement ann) { /* Installs an already-built route, keeping its path and relationship */
+        std::string prefix = ann.prefix;
+        local_rib[std::move(prefix)] = std::move(ann);
+    }
+
+    std::unordered_map<std::string, Announcement> take_rib() { /* Moves the local RIB out, leaving it empty */
+        return std::exchange(local_rib, {});
+    }
+
+    void merge_rib(std::unordered_map<std::string, Announcement>&& other) { /* Adds routes for prefixes not already in the RIB, without copying them */
+        if (local_rib.empty()) local_rib = std::move(other);
+        else local_rib.merge(other);
+    }
+
     const std::unordered_map<std::string, Announcement>& get_local_rib() const { /* Returns the full local RIB for iteration */
         return local_rib;
     }
@@ -95,6 +113,8 @@ public:
 
 class ROV : public BGP {
 public:
+    std::unique_ptr<BGP> make_empty() const override { return std::make_unique<ROV>(); }
+
     void enqueue(const std::string& prefix, Announcement ann, Relationship from_rel, int next_hop_asn) override { /* ROV: silently drop announcements that fail origin validation */
         if (ann.rov_invalid) return;
         BGP::enqueue(prefix, std::move(ann), from_rel, next_hop_asn);
