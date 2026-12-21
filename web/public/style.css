@@ -40,6 +40,35 @@ button:hover { border-color: var(--muted); }
 button:disabled { opacity: .45; cursor: default; }
 .primary { background: var(--btn); color: var(--btn-ink); border-color: var(--btn); }
 
+.deck { border: 1px solid var(--line); border-radius: 10px; margin-top: 1.25rem; overflow: hidden; }
+/* All slides share one cell, so the card keeps the height of the tallest. */
+#track { display: grid; touch-action: pan-y; }
+#track:focus-visible { outline-offset: -3px; }
+.slide { grid-area: 1 / 1; visibility: hidden; opacity: 0; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 2.5rem; align-items: center; padding: 2rem 2.5rem; }
+.slide.on { visibility: visible; opacity: 1; transition: opacity .25s; }
+.slide h3 { font-size: 1.6rem; letter-spacing: -.015em; }
+.slide p { margin-top: .8rem; font-size: 1.1rem; }
+.slide svg { width: 100%; height: auto; }
+.slide text { fill: var(--ink); font-size: 16px; text-anchor: middle; dominant-baseline: central; }
+.slide .num { font-weight: 650; }
+.slide line { stroke: var(--idle); stroke-width: 2; }
+.slide .peer { stroke-dasharray: 6 5; }
+.slide circle, .slide rect { fill: var(--bg); stroke: var(--idle); stroke-width: 2.5; }
+.slide .flow { stroke: var(--muted); stroke-width: 3; }
+.slide .head { fill: var(--muted); }
+.slide circle.s0, .slide rect.s0 { fill: var(--owner-tint); stroke: var(--owner); }
+.slide circle.s1 { fill: var(--attacker-tint); stroke: var(--attacker); }
+.slide .flow.s0 { stroke: var(--owner); } .slide .head.s0 { fill: var(--owner); }
+.slide .flow.s1 { stroke: var(--attacker); } .slide .head.s1 { fill: var(--attacker); }
+.slide circle.block { fill: var(--btn); stroke: var(--bg); }
+.slide line.cross { stroke: var(--btn-ink); stroke-width: 3; }
+.deck-controls { display: flex; align-items: center; gap: 1rem; padding: 1rem; border-top: 1px solid var(--line); }
+#slide-bar { flex: 1; min-width: 0; height: 4px; appearance: none; border: 0; border-radius: 2px; background: var(--line); overflow: hidden; }
+#slide-bar::-webkit-progress-bar { background: var(--line); }
+#slide-bar::-webkit-progress-value { background: var(--ink); }
+#slide-bar::-moz-progress-bar { background: var(--ink); }
+#slide-count { color: var(--muted); font-size: .9rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
 .segments { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; padding: 3px; margin: 0 0 1rem; gap: 2px; }
 .segments input { position: absolute; opacity: 0; }
 .segments span { display: block; padding: .5rem .9rem; border-radius: 5px; cursor: pointer; }
@@ -135,6 +164,11 @@ footer { border-top: 1px solid var(--line); padding: 1.5rem 0 3rem; font-size: .
 @media (max-width: 800px) {
   .intro { padding-top: 2.5rem; }
   .stage { grid-template-columns: 1fr; }
+  .slide { grid-template-columns: minmax(0, 1fr); gap: 1rem; align-content: start; padding: 1rem 1.25rem 1.5rem; }
+  .slide h3 { font-size: 1.35rem; }
+  .slide p { font-size: 1rem; }
+  .slide text { font-size: 18px; }
+  .deck-controls { gap: .75rem; padding: .75rem; }
   .board { padding: .5rem; }
   .panel { border-left: 0; border-top: 1px solid var(--line); }
   .buttons button { flex: 1; }
@@ -145,4 +179,4 @@ footer { border-top: 1px solid var(--line); padding: 1.5rem 0 3rem; font-size: .
   .controls, .results { grid-template-columns: minmax(0, 1fr); }
   .segments span { padding: .5rem .55rem; font-size: .9rem; }
 }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .slide.on { transition: none; } }

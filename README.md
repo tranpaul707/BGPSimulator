@@ -5,7 +5,7 @@ Simulates Internet-scale BGP routing using real CAIDA AS-relationship data. Give
 ## Build
 
 ```bash
-c++ -I include src/*.cpp -std=c++23
+c++ -I include src/*.cpp -std=c++23 -pthread
 ```
 
 ## Run
@@ -17,12 +17,30 @@ c++ -I include src/*.cpp -std=c++23
 
 **Against a specific dataset:**
 ```bash
-./a.out <caida_file> <anns_file> <rov_asns_file> <output_file>
+./a.out <caida_file> <anns_file> <rov_asns_file> <output_file> [threads]
 ```
+
+Propagation uses every CPU core by default. Pass `threads` to limit it; the output is the same either way.
 
 ## Benchmarks
 
-The benchmark datasets used during development are not included in this repo or on the website. You can build your own with the same layout:
+The simulator's output matches the expected results of all three benchmark datasets, row for row (checked December 2026):
+
+| Benchmark | What it covers | Rows |
+|---|---|---|
+| `prefix` | One prefix announced by two origin ASes, one of them ROV-invalid | 78,022 |
+| `subprefix` | Two prefixes, one a subprefix of the other | 155,385 |
+| `many` | Many prefixes and origins with mixed ROV validity | 2,963,832 |
+
+To check all three against the expected results:
+
+```bash
+tests/check_benchmarks.sh ./a.out
+```
+
+`tests/benchmarks/` holds each benchmark's announcements, its ROV list and a checksum of its expected output. All three use the graph in `input/CAIDA.txt`. GitHub Actions runs this check, the unit tests and sanitizer builds on every push to `dev` and `prod`.
+
+The full expected outputs are not included in this repo or on the website because of their size and because they contain CAIDA data. You can build your own with the same layout:
 
 | File | Contents |
 |---|---|
@@ -31,21 +49,15 @@ The benchmark datasets used during development are not included in this repo or 
 | `rov_asns.csv` | One ROV-enabled ASN per line |
 | `ribs.csv` | Expected output, in the format described under [Output](#output) |
 
-The original three covered these cases:
-
-- **prefix**: one prefix announced by two origin ASes, one of them ROV-invalid
-- **many**: many prefixes and origins with mixed ROV validity
-- **subprefix**: two prefixes, one a subprefix of the other
-
 Run the simulator on your files, then compare the result with the expected output:
 
 ```bash
-mkdir -p bench/prefix
-printf 'seed_asn,prefix,rov_invalid\n1,10.0.0.0/24,False\n25,10.0.0.0/24,True\n' > bench/prefix/anns.csv
-printf '174\n43\n68\n27\n' > bench/prefix/rov_asns.csv
+mkdir -p bench/custom
+printf 'seed_asn,prefix,rov_invalid\n1,10.0.0.0/24,False\n25,10.0.0.0/24,True\n' > bench/custom/anns.csv
+printf '174\n43\n68\n27\n' > bench/custom/rov_asns.csv
 
-./a.out input/CAIDA.txt bench/prefix/anns.csv bench/prefix/rov_asns.csv /tmp/prefix_out.csv
-./compare_output.sh bench/prefix/ribs.csv /tmp/prefix_out.csv
+./a.out input/CAIDA.txt bench/custom/anns.csv bench/custom/rov_asns.csv /tmp/custom_out.csv
+./compare_output.sh bench/custom/ribs.csv /tmp/custom_out.csv
 ```
 
 The expected `ribs.csv` has to come from somewhere other than the code being tested, such as another BGP simulator. To check only that a change didn't alter the results, save the output from before the change as `ribs.csv`.
@@ -57,6 +69,8 @@ Propagation runs in three phases following standard BGP export policy:
 1. **Upward** — each AS sends its RIB to its providers (tagged `CUSTOMER`), tier by tier from leaves up
 2. **Peer** — all ASes exchange RIBs with peers simultaneously
 3. **Downward** — each AS sends its RIB to its customers (tagged `PROVIDER`), top-down
+
+Prefixes don't affect each other, so they are split into batches that run on separate threads. Each batch has its own routing state and shares the read-only graph. A run with one prefix uses one thread.
 
 Within each phase, all ASes at a given rank send first, then all receivers process. This keeps results independent of processing order within a tier.
 
