@@ -1,9 +1,10 @@
 name: Tests
 
-# Only pushes to dev and prod. Pull requests, tags and other branches don't trigger it.
+# Pushes to dev and prod, and every pull request. Tags and pushes to other branches don't trigger it.
 on:
   push:
     branches: [dev, prod]
+  pull_request:
 
 permissions:
   contents: read

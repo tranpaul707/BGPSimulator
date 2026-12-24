@@ -1,12 +1,43 @@
 # BGP Simulator
 
-Simulates Internet-scale BGP routing using real CAIDA AS-relationship data. Given a set of origin announcements, it propagates routes through the AS graph using Gao-Rexford export rules and dumps every AS's final routing table to CSV.
+[![Tests](https://github.com/tranpaul707/BGPSimulator/actions/workflows/test.yml/badge.svg?branch=prod)](https://github.com/tranpaul707/BGPSimulator/actions/workflows/test.yml)
+
+Simulates Internet-scale BGP routing on the real AS graph (78,370 networks, from CAIDA), and shows how Route Origin Validation (ROV) stops prefix hijacks.
+
+**Live demo: https://paul-bgpsim.com/**
+
+## Why it matters
+
+BGP lets any network announce any IP prefix, and its neighbors will believe it. A misconfigured or malicious network can hijack another network's traffic this way. ROV defends against this: networks that use it drop announcements whose origin doesn't match a signed record. This simulator measures how far a hijack spreads, and how many networks ROV protects, depending on which networks use it.
+
+## Results
+
+The output matches the expected results of all three benchmark datasets, row for row (checked December 2026). Timings are from an Apple M-series laptop with 10 cores, built with `-O3`, median of three runs:
+
+| Benchmark | What it covers | Output rows | Propagation, 1 thread | Propagation, 10 threads | Total run, 10 threads | Peak memory |
+|---|---|---|---|---|---|---|
+| `prefix` | One prefix announced by two origin ASes, one of them ROV-invalid | 78,022 | 0.05 s | 0.05 s | 0.15 s | 90 MB |
+| `subprefix` | Two prefixes, one a subprefix of the other | 155,385 | 0.09 s | 0.08 s | 0.22 s | 145 MB |
+| `many` | Many prefixes and origins with mixed ROV validity | 2,963,832 | 1.43 s | 0.51 s | 1.69 s | 1.5 GB |
+
+With many prefixes, multithreading makes propagation 2.8 times faster. The single-prefix benchmarks gain nothing, because one prefix runs on one thread. Total run time also includes reading the graph and writing the CSV.
+
+## Features
+
+- **C++23** simulator: Gao-Rexford route propagation, ROV, and per-AS routing tables for the full CAIDA graph
+- **Multithreaded**: prefixes are split into batches that run on separate threads (`std::thread`)
+- **Tested on every push and pull request** with GitHub Actions: unit tests, the three benchmarks at 1 and 4 threads, and builds with ThreadSanitizer, AddressSanitizer and UndefinedBehaviorSanitizer
+- **Website** in plain JavaScript, with the full-graph simulation running in a Cloudflare Worker; a test checks that its JavaScript engine gives the same results as the C++ simulator
 
 ## Build
 
+Needs a compiler that supports `-std=c++23`: GCC 11 or newer, or Clang 17 or newer (Xcode 16 or newer on macOS).
+
 ```bash
-c++ -I include src/*.cpp -std=c++23 -pthread
+c++ -O3 -I include src/*.cpp -std=c++23 -pthread
 ```
+
+Leave out `-O3` and the simulator runs several times slower.
 
 ## Run
 
@@ -24,23 +55,15 @@ Propagation uses every CPU core by default. Pass `threads` to limit it; the outp
 
 ## Benchmarks
 
-The simulator's output matches the expected results of all three benchmark datasets, row for row (checked December 2026):
-
-| Benchmark | What it covers | Rows |
-|---|---|---|
-| `prefix` | One prefix announced by two origin ASes, one of them ROV-invalid | 78,022 |
-| `subprefix` | Two prefixes, one a subprefix of the other | 155,385 |
-| `many` | Many prefixes and origins with mixed ROV validity | 2,963,832 |
-
-To check all three against the expected results:
+To check all three benchmarks against the expected results:
 
 ```bash
 tests/check_benchmarks.sh ./a.out
 ```
 
-`tests/benchmarks/` holds each benchmark's announcements, its ROV list and a checksum of its expected output. All three use the graph in `input/CAIDA.txt`. GitHub Actions runs this check, the unit tests and sanitizer builds on every push to `dev` and `prod`.
+`tests/benchmarks/` holds each benchmark's announcements, its ROV list and a checksum of its expected output. All three use the graph in `input/CAIDA.txt`. GitHub Actions runs this check, the unit tests and sanitizer builds on every push to `dev` and `prod` and on every pull request.
 
-The full expected outputs are not included in this repo or on the website because of their size and because they contain CAIDA data. You can build your own with the same layout:
+The full expected outputs are not included in this repo or on the website because of their size (the `many` output alone is about 3 million rows). You can build your own with the same layout:
 
 | File | Contents |
 |---|---|
@@ -94,12 +117,15 @@ ASes with an ROV policy silently drop any announcement where `rov_invalid == tru
 
 `ribs.csv`, one row per (AS, prefix), sorted by ASN then prefix:
 
-
+```
 asn,prefix,as_path
+```
 
 AS-path is newest-first (receiving AS on the left, origin on the right), written as a quoted tuple: `"(4, 1, 2)"`, or `"(2,)"` for a single AS.
 
 ## Website
+
+Live at https://paul-bgpsim.com/
 
 `web/` visualizes the simulation: a 15-AS walkthrough that runs in the browser, and the full CAIDA graph, which runs in a Cloudflare Worker. The Worker keeps the graph private and returns only the result of each run.
 
@@ -121,3 +147,5 @@ The live site always matches the `prod` branch on GitHub: `npm run deploy` stops
 - The rate limit is 30 runs per minute per IP address, set under `ratelimits` in `wrangler.jsonc`. Cloudflare counts it separately in each of its locations, so it is approximate.
 
 Network data: The CAIDA UCSD AS Relationships Dataset - October 2025, https://catalog.caida.org/dataset/as_relationships_serial_2
+
+`input/CAIDA.txt` is included with CAIDA's permission, for non-profit and educational use only. For any other use, download the dataset from CAIDA yourself and follow its [Acceptable Use Agreement](https://www.caida.org/about/legal/aua/public_aua/).
